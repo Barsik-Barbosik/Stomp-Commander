@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Stomp Commander patch command test</title>
+</head>
+<body>
+<script type="module">
+// The whole app, driven by its command line, against a fake B1Xon behind a fake Web MIDI and an
+// in-memory PC folder: patch files must be found although the PC list shows only ZDL files.
+// Serve this folder and open http://localhost:8000/tests/patch.test.html
+const DUMP = [82, 0, 102, 40, 8, 19, 4, 0, 14, 0, 0, 0, 2, 0, 32, 32, 1, 0, 64, 1, 1, 0, 0, 0, 0, 33, 0, 64, 1, 2, 3, 80, 0, 10, 0, 74, 0, 35, 40, 2, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 64, 0, 50, 4, 0, 0, 0, 32, 3, 0, 0, 0, 0, 85, 75, 32, 71, 0, 114, 111, 111, 118, 101, 32, 0];
+const GLOB = [82, 0, 102, 42, 3, 8, 83, 0, 0, 40, 0, 124, 0, 70, 6, 0, 0, 0, 0, 0, 0, 0, 0];
+const H = [0x52, 0x00, 0x66];
+const saved = DUMP.slice(4);
+let live = [...saved];
+const got = [];
+function reply(d) {
+  got.push(d.map(b => b.toString(16).padStart(2, '0')).join(' '));
+  if (d[0] === 0xC0) { live = [...saved]; return []; }
+  if (d[0] !== 0xF0) return [];
+  const m = d.slice(1, -1);
+  if (m[0] === 0x7E) return [[0x7E, 0, 6, 2, 0x52, 0x66, 0, 1, 0, 0x31, 0x2E, 0x33, 0x30]];
+  switch (m[3]) {
+    case 0x2B: return [GLOB];
+    case 0x29: return [[...H, 0x28, ...live]];
+    case 0x28: live = m.slice(4); return [[...H, 0, 0]];
+    case 0x09: return [[...H, 0x08, 0, 0, m[6], 0x70, 0, ...saved, 1, 2, 3, 4, 5]];
+    case 0x31: if (m[4] === 5) setName(m[5], m[6]); return [];
+    case 0x60: return m[4] === 0x29 ? [[...H, 0x60, 4, 0x29, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0]] : [];
+    default: return [];
+  }
+}
+// Character `pos` of the name = patch byte 101 + pos, in 7-bit groups of 8 (header byte first).
+function setName(pos, c) { const i = 101 + pos; live[Math.floor(i / 7) * 8 + 1 + i % 7] = c; }
+
+const port = { name: 'ZOOM 1 Series', manufacturer: 'ZOOM', state: 'connected', open: async () => {}, close: async () => {} };
+const input = { ...port, onmidimessage: null };
+const output = { ...port, send: data => { for (const r of reply(Array.from(data))) setTimeout(() => input.onmidimessage?.({ data: Uint8Array.from([0xF0, ...r, 0xF7]) }), 2); } };
+navigator.requestMIDIAccess = async () => ({ inputs: new Map([['i', input]]), outputs: new Map([['o', output]]), onstatechange: null });
+
+const store = new Map();
+const handle = name => ({
+  kind: 'file', name,
+  getFile: async () => new File([store.get(name)], name, { lastModified: 1 }),
+  createWritable: async () => ({ write: async d => { store.set(name, Uint8Array.from(d)); }, close: async () => {} }),
+});
+const folder = {
+  name: 'patches', kind: 'directory',
+  async *values() { for (const n of store.keys()) yield handle(n); },
+  getFileHandle: async (n, o) => { if (!store.has(n) && !o?.create) throw new Error('not found'); return handle(n); },
+};
+const asked = [];
+window.confirm = t => { asked.push(t); return true; };
+
+const wait = ms => new Promise(r => setTimeout(r, ms));
+const html = await (await fetch('../index.html')).text();
+document.body.innerHTML = new DOMParser().parseFromString(html, 'text/html').body.innerHTML;
+const app = await import('../js/main.js');
+await wait(2500);          // start(): IndexedDB gives up after 2 s headless
+await app.openFolder(folder);
+const text = () => document.getElementById('log').textContent;
+const fails = [];
+// Wait until the log (after `from`) has `want`.
+async function until(what, want, from = 0) {
+  for (let i = 0; i < 150; i++) { if (want.test(text().slice(from))) return; await wait(100); }
+  fails.push(`${what}: ${text().slice(from).slice(-400)}`);
+}
+document.getElementById('pedal-connect').click();
+await until('connect', /Pedal: 0 files/);
+const cli = document.getElementById('cli');
+async function run(cmd, want) {
+  const from = text().length;
+  cli.value = cmd;
+  cli.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+  await until(cmd, want, from);
+}
+const check = (what, ok) => { if (!ok) fails.push(what); };
+await run('getpatch 87 test.syx', /OK 1 reply -> patches\/test\.syx/);
+check('file size', store.get('test.syx')?.length === 144);
+check('hidden in the PC list', !document.querySelector('#pc-list tr[data-name="test.syx"]'));
+cli.value = 'sendpatch te';
+cli.selectionStart = cli.selectionEnd = cli.value.length;
+cli.dispatchEvent(new Event('input'));
+check('suggestion', document.getElementById('suggest').textContent.includes('test.syx'));
+await run('sendpatch test.syx', /OK test\.syx loaded \(read back, not saved\)/);
+check('asked before sendpatch', asked.length === 1 && asked[0].includes('UK Groove'));
+await run('sendpatch TEST.SYX -y', /OK test\.syx loaded/);
+await run('sendpatch none.syx', /no file none\.syx in patches/);
+await run('name Test 1', /OK name 'Test 1    ' \(not saved\)/);
+await run('level 90', /OK level 90/);
+await run('tuner on', /OK tuner on/);
+await run('tuner off', /OK tuner off/);
+check('tuner messages', got.includes('b0 4a 40') && got.includes('b0 4a 00'));
+await run('program 54', /OK program change 54/);
+const pcAt = got.indexOf('c0 36');
+check('51 before program', pcAt > 0 && got[pcAt - 1] === 'f0 52 00 66 51 f7');
+document.body.dataset.result = fails.length ? 'FAIL ' + fails.join(' || ') : 'PASS';
+document.title = document.body.dataset.result;
+</script>
+</body>
+</html>

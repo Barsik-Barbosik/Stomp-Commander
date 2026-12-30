@@ -318,6 +318,49 @@ export class ZoomG1 {
     return (await this.cmd([0x29])).filter(r => r.length > 4 && r[3] === 0x28);
   }
 
+  // Saved patch 0..99, without switching to it: 09 00 00 n is answered with 08 00 00 n, the size
+  // (70 00 = 112), 128 packed bytes and 5 check bytes. Editor mode only; unsaved edits stay.
+  async savedPatch(n) {
+    if (!(n >= 0 && n <= 99)) throw new Error('getpatch: patch 0..99');
+    await this.cmd([0x50]);
+    return (await this.cmd([0x09, 0x00, 0x00, n])).find(r => r.length >= 137 && r[3] === 0x08 && r[6] === n) ?? null;
+  }
+
+  // The 112 bytes of the current patch, or null.
+  async patchBytes() {
+    const r = (await this.patch())[0];
+    return r ? unpack7(r.slice(4)).slice(0, 112) : null;
+  }
+
+  // Rename the current patch live, not saved: 31 05 position character 00, one message per
+  // character, no reply. 0.1 s apart is enough (B1Xon 1.30). Returns the name read back.
+  async rename(text) {
+    if (!/^[A-Za-z0-9 ]{1,10}$/.test(text)) throw new Error('name: up to 10 characters, A-Z a-z 0-9 or space');
+    await this.cmd([0x50]);
+    for (const [i, c] of Array.from(text.padEnd(10)).entries())
+      await this.cmd([0x31, 0x05, i, c.charCodeAt(0), 0x00], null, { timeout: 100 });
+    const u = await this.patchBytes();
+    return u ? String.fromCharCode(...u.slice(101, 111)) : null;
+  }
+
+  // Patch level live, not saved (31 06 00 lo hi, no reply). The pedal caps it at 120.
+  async level(value) {
+    if (!(value >= 0 && value <= 120)) throw new Error('level: 0..120');
+    await this.cmd([0x50]);
+    await this.cmd([0x31, 0x06, 0x00, value, 0x00]);
+  }
+
+  // Send a whole patch (128 packed bytes) into the edit buffer (28), not saved, and read it back.
+  // Refused while auto save is on: the pedal could then store it by itself. True if it matches.
+  async sendPatch(packed) {
+    const globals = await this.globalSettings();
+    if (!globals) throw new Error("sendpatch: can't read the auto save setting; nothing sent");
+    if (globals[1]) throw new Error('sendpatch: auto save is on; turn it off on the pedal first; nothing sent');
+    await this.cmd([0x28, ...packed]);
+    const back = await this.patchBytes();
+    return !!back && same(back, unpack7(packed).slice(0, 112));
+  }
+
   // Set one parameter of the current patch live, not saved (31 slot param lo hi, no reply;
   // read back with patch()). Slots 0..4; param 0 = on/off, 2..10 = knobs 1..9 (1 = effect type: refused).
   async knob(slot, param, value) {
@@ -327,10 +370,23 @@ export class ZoomG1 {
     await this.cmd([0x31, slot, param, value & 0x7F, value >> 7]);
   }
 
-  // Switch to patch 0..99 (MIDI Program Change, channel 1; unsaved edits are lost; no reply).
-  async program(n) {
+  // Switch to patch 0..99 (MIDI Program Change, channel 1; no reply). A Program Change alone makes the
+  // pedal save an edited patch under its old number, even with auto save off (G1Xon OS 1.21,
+  // 0xC0083840 -> 0x11815444). So 51 first: it reloads the patch from flash, which drops the edits.
+  // 51 has no reply, so cmd() waits its full second for the reload. `fast` = the pedal's
+  // default way, only the Program Change: edited changes are saved to the old patch.
+  async program(n, fast = false) {
     if (!(n >= 0 && n <= 99)) throw new Error('program: patch 0..99');
+    if (!fast) await this.cmd([0x51]);
     await this.midi.sendShort([0xC0, n]);
+  }
+
+  // Tuner screen on / off: MIDI CC 74 (OS 1.21: 64 and up = on), no reply. As tools/g1on_sysex.py
+  // (tested on a B1Xon 1.30): an identity request before "on" and after "off".
+  async tuner(on) {
+    if (on) await this.identify(false);
+    await this.midi.sendShort([0xB0, 74, on ? 64 : 0]);
+    if (!on) await this.identify(false);
   }
 
   // --- pedal state, read-only (editor mode 50 where needed, no PC mode)
@@ -366,6 +422,22 @@ export class ZoomG1 {
     const r = (await this.cmd([0x16])).find(r => r.length >= 9 && r[3] === 0x17);
     return r ? fromU35(r.slice(4, 9)) : null;
   }
+}
+
+// The 128 packed patch bytes of a file: a `patch` dump (F0 52 00 dev 28 <128> F7), a `getpatch` dump
+// (F0 52 00 dev 08 00 00 n 70 00 <128> <5 check> F7) or the 128 bytes alone. null = no patch in it.
+export function patchFromFile(data) {
+  const d = Array.from(data);
+  const ok = p => (p.length === 128 && p.every(b => b < 0x80) ? p : null);
+  if (d[0] !== 0xF0) return d.length === 128 ? ok(d) : null;
+  for (let a = d.indexOf(0xF0); a >= 0; a = d.indexOf(0xF0, a + 1)) {
+    const end = d.indexOf(0xF7, a);
+    if (end < 0) return null;
+    const m = d.slice(a + 1, end);
+    const at = m[0] !== ZOOM ? 0 : m[3] === 0x28 ? 4 : m[3] === 0x08 ? 9 : 0;
+    if (at && m.length >= at + 128) return ok(m.slice(at, at + 128));
+  }
+  return null;
 }
 
 // Global settings in the 2A reply: 18 fields, packed from bit 0 of the 16 bytes, low bits first

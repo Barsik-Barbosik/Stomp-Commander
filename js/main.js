@@ -4,12 +4,12 @@ import * as pcfs from './pcfs.js';
 import * as idb from './idb.js';
 import { parseZdl, drawPicture, groupName } from './zdl.js';
 import { Midi, hex } from './midi.js';
-import { ZoomG1, DEVICES, BLOCK, LIST_FILE, parseEffectList, GLOBAL_FIELDS, describePatch, unpack7 } from './zoomg1.js';
+import { ZoomG1, DEVICES, BLOCK, LIST_FILE, parseEffectList, GLOBAL_FIELDS, describePatch, patchFromFile, unpack7 } from './zoomg1.js';
 import { ZoomMS, effectListAdd, effectListRemove } from './zoomms.js';
 import { KeepAlive, INTERVAL } from './keepalive.js';
 import { runCommand, suggest } from './cli.js';
 
-export const VERSION = '1.0.2';
+export const VERSION = '1.0.3';
 const DRAG_TYPE = 'application/x-stomp-commander';
 
 const $ = id => document.getElementById(id);
@@ -83,7 +83,7 @@ function saveLog() {
 
 // ---------------------------------------------------------------- state
 
-const pc = { stack: [], entries: [], sel: new Set(), anchor: null, gen: 0, showAll: false, urls: [], sort: { key: 'name', dir: 1 } };
+const pc = { stack: [], entries: [], patches: [], sel: new Set(), anchor: null, gen: 0, showAll: false, urls: [], sort: { key: 'name', dir: 1 } };
 const pedal = { files: [], du: null, flst: null, sel: new Set(), anchor: null, connected: false, dead: false, untestedOk: false, sort: { key: 'name', dir: 1 } };
 const parsed = new Map();          // name|size|mtime -> parseZdl result
 
@@ -575,7 +575,7 @@ async function up() {
 async function refreshPc(newDir = false) {
   const gen = ++pc.gen;
   const dir = pcDir();
-  if (!dir) { pc.entries = []; renderList('pc'); return; }
+  if (!dir) { pc.entries = []; pc.patches = []; renderList('pc'); return; }
   let entries;
   loadbar('pc', 0);
   try {
@@ -588,6 +588,7 @@ async function refreshPc(newDir = false) {
   if (gen !== pc.gen) return;
   pc.urls.forEach(u => URL.revokeObjectURL(u));
   pc.urls = [];
+  pc.patches = entries.filter(e => e.kind === 'file' && /\.syx$/i.test(e.name)).map(e => e.name);   // also when the list hides them
   pc.entries = entries.filter(e => e.kind === 'dir' || pc.showAll || isZdlName(e.name));
   if (newDir) { pc.sel.clear(); pc.anchor = null; }
   else pc.sel = new Set([...pc.sel].filter(n => pc.entries.some(e => e.name === n)));
@@ -1206,6 +1207,7 @@ let histPos = 0;
 const api = {
   log,
   pcEntries: () => pc.entries,
+  patchFiles: () => pc.patches,
   pcPath: () => (pcDir() ? pcPath() : ''),
   pedalFiles: () => pedal.files,
   pick, connect: () => (pedal.connected && !pedal.dead ? log('Already connected.') : connect()), disconnect,
@@ -1247,24 +1249,64 @@ const api = {
       log(`${String(r.length + 2).padStart(5)} B  F0 ${hex(r, r.length)} F7`);
       for (const line of describePatch(unpack7(r.slice(4)).slice(0, 112))) log('   ' + line);
     }
-    if (!name) return;
+    if (name) await savePatch(name, rows);
+  },
+  getpatch: async (n, name) => {
+    if (!g1Only('getpatch')) return;
+    if (name && !pcDir()) { log('Pick a PC folder first (or leave out the file name).', 'warn'); return; }
+    const r = await op(`Reading saved patch ${n}…`, z => z.savedPatch(n));
+    if (r === undefined) return;
+    if (!r) { log(`FAIL no reply for patch ${n}`, 'err'); return; }
+    log(`Saved patch ${n}:`);
+    for (const line of describePatch(unpack7(r.slice(9, 137)).slice(0, 112))) log('   ' + line);
+    if (name) await savePatch(name, [r]);
+  },
+  sendpatch: async (name, yes) => {
+    if (!g1Only('sendpatch')) return;
+    if (!pcDir()) { log('Pick a PC folder first.', 'warn'); return; }
+    // Look in the folder itself: the PC list hides everything but ZDL files unless "show all" is on.
+    let e, packed;
     try {
-      await pcfs.write(pcDir(), name, Uint8Array.from(rows.flatMap(r => [0xF0, ...r, 0xF7])));
-      log(`OK ${rows.length} repl${rows.length === 1 ? 'y' : 'ies'} -> ${pcPath()}/${name}`, 'ok');
-    } catch (e) {
-      log(`Can't write ${name}: ${e.message}`, 'err');
-    }
-    await refreshPc();
+      e = (await pcfs.list(pcDir())).find(x => x.kind === 'file' && x.name.toLowerCase() === name.toLowerCase());
+      if (!e) { log(`no file ${name} in ${pcPath()}`, 'warn'); return; }
+      packed = patchFromFile(new Uint8Array(await e.file.arrayBuffer()));
+    } catch (err) { log(`Can't read ${name}: ${err.message}`, 'err'); return; }
+    if (!packed) { log(`${e.name}: no G1on patch in it (use a file from patch or getpatch)`, 'err'); return; }
+    const lines = describePatch(unpack7(packed).slice(0, 112));
+    if (!yes && !confirm(`Load ${e.name} into the current patch? Its unsaved edits are lost.\n\n${lines.join('\n')}`)) return;
+    for (const line of lines) log('   ' + line);
+    const ok = await op('Sending a patch…', z => z.sendPatch(packed));
+    if (ok === undefined) return;
+    if (!ok) { log('FAIL the patch read back differs from the file', 'err'); return; }
+    log(`OK ${e.name} loaded (read back, not saved)`, 'ok');
+    log('Save it on the pedal to keep it. program drops it; program --fast or another MIDI program saves it over the current patch.');
+  },
+  name: async text => {
+    if (!g1Only('name')) return;
+    const got = await op('Renaming the patch…', z => z.rename(text));
+    if (got === undefined) return;
+    if (got === text.padEnd(10)) log(`OK name '${got}' (not saved)`, 'ok');
+    else log(got === null ? 'FAIL no patch reply' : `FAIL the pedal shows '${got}'`, 'err');
+  },
+  level: async value => {
+    if (!g1Only('level')) return;
+    if (await op('Setting the patch level…', z => z.level(value).then(() => true)))
+      log(`OK level ${value} (sent, not saved)`, 'ok');
   },
   knob: async (slot, param, value) => {
     if (!g1Only('knob')) return;
     if (await op('Setting a knob…', z => z.knob(slot, param, value).then(() => true)))
       log(`OK slot ${slot} param ${param} = ${value} (sent, not saved)`, 'ok');
   },
-  program: async n => {
+  program: async (n, fast) => {
     if (!g1Only('program')) return;
-    if (await op('Switching patch…', z => z.program(n).then(() => true)))
-      log(`OK program change ${n} (sent; unsaved edits of the old patch are lost)`, 'ok');
+    if (await op('Switching patch…', z => z.program(n, fast).then(() => true)))
+      log(`OK program change ${n} (sent; ${fast ? 'the pedal saves edited changes to the old patch' : 'unsaved edits of the old patch are lost'})`, 'ok');
+  },
+  tuner: async on => {
+    if (!g1Only('tuner')) return;
+    if (await op(`Tuner ${on ? 'on' : 'off'}…`, z => z.tuner(on).then(() => true)))
+      log(`OK tuner ${on ? 'on' : 'off'} (sent)`, 'ok');
   },
   // Pedal state, read-only, as tools/g1on_sysex.py current / settings / patchinfo / status.
   current: async () => {
@@ -1299,6 +1341,18 @@ const api = {
   clearLog: () => { $('log').replaceChildren(); },
   saveLog,
 };
+
+// SysEx replies (without F0 / F7) into a .syx file in the PC folder; an existing file is replaced only after asking.
+async function savePatch(name, rows) {
+  try {
+    if (await pcfs.exists(pcDir(), name) && !confirm(`${name} already exists in ${pcPath()}. Replace it?`)) { log(`SKIP ${name}: kept the PC copy`); return; }
+    await pcfs.write(pcDir(), name, Uint8Array.from(rows.flatMap(r => [0xF0, ...r, 0xF7])));
+    log(`OK ${rows.length} repl${rows.length === 1 ? 'y' : 'ies'} -> ${pcPath()}/${name}`, 'ok');
+  } catch (e) {
+    log(`Can't write ${name}: ${e.message}`, 'err');
+  }
+  await refreshPc();
+}
 
 function g1Only(what) {
   if (!ready()) return false;

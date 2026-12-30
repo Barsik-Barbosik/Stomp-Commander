@@ -163,6 +163,11 @@ export class ZoomMS extends ZoomG1 {
   async patch() { throw new Error('patch: G1on family only'); }
   async knob() { throw new Error('knob: G1on family only'); }
   async program() { throw new Error('program: G1on family only'); }
+  async tuner() { throw new Error('tuner: G1on family only'); }
+  async savedPatch() { throw new Error('getpatch: G1on family only'); }
+  async rename() { throw new Error('name: G1on family only'); }
+  async level() { throw new Error('level: G1on family only'); }
+  async sendPatch() { throw new Error('sendpatch: G1on family only'); }
 }
 
 // FLST_SEQ.ZDT edits (as file_probe.html; used for both pedal families): 13-byte records; a section

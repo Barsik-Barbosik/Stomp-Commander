@@ -10,7 +10,8 @@
 // fake MIDI port that answers with replies recorded from a B1Xon 1.30. The expected lines are the
 // output of Custom-Zoom-ZDL-Effects' tools/g1on_sysex.py for the same bytes.
 // Serve this folder and open http://localhost:8000/tests/state.test.html
-import { ZoomG1, GLOBAL_FIELDS, describePatch, unpack7 } from '../js/zoomg1.js';
+import { ZoomG1, GLOBAL_FIELDS, describePatch, patchFromFile, unpack7 } from '../js/zoomg1.js';
+import { runCommand } from '../js/cli.js';
 
 const DUMP = [82, 0, 102, 40, 8, 19, 4, 0, 14, 0, 0, 0, 2, 0, 32, 32, 1, 0, 64, 1, 1, 0, 0, 0, 0, 33, 0, 64, 1, 2, 3, 80, 0, 10, 0, 74, 0, 35, 40, 2, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 64, 0, 50, 4, 0, 0, 0, 32, 3, 0, 0, 0, 0, 85, 75, 32, 71, 0, 114, 111, 111, 118, 101, 32, 0];
 const GLOB = [82, 0, 102, 42, 3, 8, 83, 0, 0, 40, 0, 124, 0, 70, 6, 0, 0, 0, 0, 0, 0, 0, 0];
@@ -18,6 +19,7 @@ const WANT_GLOBALS = ["unknown 0 0", "auto save off", "battery alkaline", "LCD b
 const WANT_PATCH = ["name 'UK Groove ', level 50, slots used 2", "slot 0: gid 7 fxid 521, on", "slot 1: gid 1 fxid 6291472, on", "pedal: output volume, range 0..100"];
 
 const sent = [];
+let live = DUMP;
 const midi = {
   async xfer(body, { others = null } = {}) {
     sent.push(body.map(b => b.toString(16).padStart(2, '0')).join(' '));
@@ -26,9 +28,13 @@ const midi = {
       case 0x2B: return [GLOB];
       case 0x07: return [[0x52, 0x00, 0x66, 0x06, 0x64, 0x00, 0x70, 0x00]];
       case 0x16: return [[0x52, 0x00, 0x66, 0x17, 0x05, 0x40, 0x00, 0x00, 0x00]];
+      case 0x29: return [live];
+      case 0x28: live = body; return [[0x52, 0x00, 0x66, 0x00, 0x00]];
+      case 0x09: return [[0x52, 0x00, 0x66, 0x08, 0x00, 0x00, body[6], 0x70, 0x00, ...DUMP.slice(4), 1, 2, 3, 4, 5]];
       default: return [];
     }
   },
+  async sendShort(bytes) { sent.push('short ' + bytes.join(' ')); },
 };
 const z = new ZoomG1(midi);
 z.dev = 0x66;
@@ -44,6 +50,51 @@ check('format', await z.patchFormat(), [100, 112]);
 check('status', await z.status(), 5 + (0x40 << 7));
 check('patch', describePatch(unpack7(DUMP.slice(4)).slice(0, 112)), WANT_PATCH);
 check('sent', sent, ['52 00 66 50', '52 00 66 33', '52 00 66 50', '52 00 66 2b', '52 00 66 07', '52 00 66 50', '52 00 66 16']);
+// 51 (drops the edits) must come before the Program Change, or the pedal saves them.
+sent.length = 0;
+await z.program(5);
+check('program', sent, ['52 00 66 51', 'short 192 5']);
+sent.length = 0;
+await z.program(5, true);
+check('program fast', sent, ['short 192 5']);
+const calls = [];
+const api = { log() {}, program: async (...a) => { calls.push(a); } };
+for (const line of ['program 5', 'program 5 --fast', 'program --fast 5', 'program --fast', 'program 5 6']) await runCommand(line, api);
+check('program command', calls, [[5, false], [5, true], [5, true]]);
+// getpatch / sendpatch / name / level and the files they read.
+const packed = DUMP.slice(4);
+const st = await z.savedPatch(42);
+check('getpatch', describePatch(unpack7(st.slice(9, 137)).slice(0, 112)), WANT_PATCH);
+check('file getpatch', patchFromFile(Uint8Array.from([0xF0, ...st, 0xF7])), packed);
+check('file patch', patchFromFile(Uint8Array.from([0xF0, ...DUMP, 0xF7])), packed);
+check('file raw', patchFromFile(Uint8Array.from(packed)), packed);
+check('file other', [patchFromFile(new Uint8Array(500)), patchFromFile(Uint8Array.from([0xF0, 0x52, 0xF7])), patchFromFile(new Uint8Array(0))], [null, null, null]);
+sent.length = 0;
+check('sendpatch', await z.sendPatch(packed), true);
+check('sendpatch sent', sent.map(x => x.slice(9, 11)), ['50', '2b', '28', '50', '29']);
+const autoSaveOn = [...GLOB];
+autoSaveOn[5] |= 2;
+check('auto save bit', (await (async () => { const old = GLOB[5]; GLOB[5] = autoSaveOn[5]; const v = await z.globalSettings(); sent.length = 0; let err = ''; try { await z.sendPatch(packed); } catch (e) { err = e.message; } GLOB[5] = old; return [v[1], /auto save is on/.test(err), sent.some(x => x.slice(9, 11) === '28')]; })()), [1, true, false]);
+sent.length = 0;
+await z.rename('Ab 1');
+check('name', sent.slice(0, 12), ['52 00 66 50', ...[65, 98, 32, 49, 32, 32, 32, 32, 32, 32].map((c, i) => `52 00 66 31 05 0${i} ${c.toString(16)} 00`), '52 00 66 50']);
+sent.length = 0;
+await z.level(120);
+check('level', sent, ['52 00 66 50', '52 00 66 31 06 00 78 00']);
+check('level 121', await z.level(121).then(() => 'sent', () => 'refused'), 'refused');
+// identify() talks to the port itself, so only its place in the order is checked.
+const realIdentify = z.identify;
+z.identify = async () => { sent.push('identity'); };
+sent.length = 0;
+await z.tuner(true);
+await z.tuner(false);
+check('tuner', sent, ['identity', 'short 176 74 64', 'short 176 74 0', 'identity']);
+z.identify = realIdentify;
+const got = [];
+const api2 = Object.fromEntries(['getpatch', 'sendpatch', 'name', 'level', 'tuner'].map(k => [k, async (...a) => { got.push([k, ...a]); }]));
+api2.log = () => {};
+for (const line of ['getpatch 5', 'getpatch 5 a.syx', 'getpatch 100', 'getpatch x', 'getpatch', 'sendpatch my file.syx -y', 'sendpatch', 'name My  Patch', 'name "Two"', 'name way too long name', 'name', 'level 120', 'level 121', 'level', 'tuner on', 'tuner OFF', 'tuner', 'tuner x']) await runCommand(line, api2);
+check('commands', got, [['getpatch', 5, undefined], ['getpatch', 5, 'a.syx'], ['sendpatch', 'my file.syx', true], ['name', 'My  Patch'], ['name', 'Two'], ['level', 120], ['tuner', true], ['tuner', false]].map(x => JSON.parse(JSON.stringify(x))));
 document.body.dataset.result = fails.length ? 'FAIL ' + fails.join(' | ') : 'PASS';
 document.body.textContent = document.body.dataset.result;
 </script>

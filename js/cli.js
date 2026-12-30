@@ -6,7 +6,7 @@ import { BLOCK } from './zoomg1.js';
 const size = n => `${String(Math.ceil(n / BLOCK)).padStart(3)} block${Math.ceil(n / BLOCK) === 1 ? ' ' : 's'}  (${n} B)`.padEnd(26);
 
 // One entry per command: usage, help text and what its arguments complete to
-// ('pc' = PC files, 'pedal' = pedal files, 'any' = both, or a list of words).
+// ('pc' = PC files, 'syx' = .syx files in the PC folder, 'pedal' = pedal files, 'any' = both, or a list of words).
 const COMMANDS = [
   { name: 'help', usage: 'help', text: 'this list' },
   { name: 'list', usage: 'list [pc|pedal]', text: 'list files (both panels without an argument)', args: ['pc', 'pedal'] },
@@ -22,8 +22,13 @@ const COMMANDS = [
   { name: 'ping', usage: 'ping', text: 'one identity request' },
   { name: 'keepalive', usage: 'keepalive', text: 'keep-alive state (a ping every 30 s while connected)' },
   { name: 'patch', usage: 'patch [NAME.syx]', text: 'current patch rows (G1on family; keeps unsaved edits), optionally saved to the PC folder' },
+  { name: 'getpatch', usage: 'getpatch N [NAME.syx]', text: 'read saved patch N 0..99 from the pedal without switching to it (G1on), optionally into a file in the PC folder' },
+  { name: 'sendpatch', usage: 'sendpatch NAME.syx [-y]', text: 'load a patch / getpatch file into the current patch, not saved (G1on; replaces unsaved edits)', args: 'syx', one: true },
+  { name: 'name', usage: 'name TEXT', text: 'rename the current patch, not saved (G1on; up to 10 characters: letters, digits, space)' },
+  { name: 'level', usage: 'level N', text: 'level of the current patch 0..120, not saved (G1on)' },
   { name: 'knob', usage: 'knob SLOT PARAM VALUE', text: 'set a knob live, not saved (G1on; slot 0..4, param 0 on/off, 2..10 knobs 1..9)' },
-  { name: 'program', usage: 'program N', text: 'switch to patch N 0..99 (G1on; unsaved edits are lost)' },
+  { name: 'program', usage: 'program N [--fast]', text: 'switch to patch N 0..99 (G1on; unsaved edits are lost; --fast: the pedal\'s default way, 1 s faster, saves edited changes to the old patch)' },
+  { name: 'tuner', usage: 'tuner on|off', text: 'open / close the tuner on the pedal (G1on)', args: ['on', 'off'], one: true },
   { name: 'current', usage: 'current', text: 'number of the current patch (G1on)' },
   { name: 'settings', usage: 'settings', text: 'global settings: tempo, tuner, rhythm, looper, ... (G1on)' },
   { name: 'patchinfo', usage: 'patchinfo', text: 'number of patches and patch size (G1on)' },
@@ -55,6 +60,7 @@ export function suggest(line, api) {
     if (!cmd?.args || (cmd.one && given.length)) return { from, items: [] };
     let pool;
     if (Array.isArray(cmd.args)) pool = cmd.args.map(v => ({ value: v, hint: '' }));
+    else if (cmd.args === 'syx') pool = api.patchFiles().map(v => ({ value: v, hint: 'PC' }));
     else {
       const pc = api.pcEntries().filter(e => e.kind === 'file').map(e => ({ value: e.name, hint: 'PC' }));
       const pedal = api.pedalFiles().map(f => ({ value: f.name, hint: 'pedal' }));
@@ -152,16 +158,43 @@ export async function runCommand(line, api) {
       if (args[0] && !/^[^\\/:*?"<>|]+$/.test(args[0])) { log('patch [NAME.syx]: a file name in the PC folder', 'warn'); break; }
       await api.patch(args[0]);
       break;
+    case 'getpatch':
+      if (!/^\d{1,2}$/.test(args[0] ?? '') || args.length > 2 || (args[1] && !/^[^\\/:*?"<>|]+$/.test(args[1]))) { log('getpatch N [NAME.syx] (0..99, a file name in the PC folder)', 'warn'); break; }
+      await api.getpatch(Number(args[0]), args[1]);
+      break;
+    case 'sendpatch':
+      if (!args[0]) { log('sendpatch NAME.syx [-y]', 'warn'); break; }
+      await api.sendpatch(args.join(' '), yes);
+      break;
+    case 'name': {
+      const text = line.trim().replace(/^\S+\s*/, '').replace(/^"(.*)"$/, '$1');
+      if (!/^[A-Za-z0-9 ]{1,10}$/.test(text)) { log('name TEXT (up to 10 characters: letters, digits, space)', 'warn'); break; }
+      await api.name(text);
+      break;
+    }
+    case 'level':
+      if (args.length !== 1 || !/^\d+$/.test(args[0]) || Number(args[0]) > 120) { log('level N (0..120)', 'warn'); break; }
+      await api.level(Number(args[0]));
+      break;
     case 'knob': {
       const n = args.map(Number);
       if (n.length !== 3 || !n.every(Number.isInteger)) { log('knob SLOT PARAM VALUE (whole numbers)', 'warn'); break; }
       await api.knob(...n);
       break;
     }
-    case 'program':
-      if (args.length !== 1 || !Number.isInteger(Number(args[0]))) { log('program N (0..99)', 'warn'); break; }
-      await api.program(Number(args[0]));
+    case 'program': {
+      const fast = args.includes('--fast');
+      const n = args.filter(a => a !== '--fast');
+      if (n.length !== 1 || !Number.isInteger(Number(n[0]))) { log('program N [--fast] (0..99)', 'warn'); break; }
+      await api.program(Number(n[0]), fast);
       break;
+    }
+    case 'tuner': {
+      const state = (args[0] ?? '').toLowerCase();
+      if (args.length !== 1 || !['on', 'off'].includes(state)) { log('tuner on | tuner off', 'warn'); break; }
+      await api.tuner(state === 'on');
+      break;
+    }
     case 'current':
       await api.current();
       break;

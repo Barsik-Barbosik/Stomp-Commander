@@ -62,6 +62,8 @@ python -m http.server 8000
   at Connect: replug the pedal; if that doesn't help, Chrome's MIDI service
   still holds the old port: end every Chrome process (Task Manager, background
   ones too), replug, start Chrome again.
+  To avoid this, close the tab (and other tabs that use MIDI) before you
+  unplug the pedal: Chrome can keep the Windows port open after "Disconnect".
 - **Reload / close**: the MIDI ports are closed before the page goes. F5 /
   Ctrl+R while connected wait until the ports are closed, then reload (the
   toolbar's reload button can't be held back; the ports still close as the
@@ -128,19 +130,35 @@ python -m http.server 8000
   connection.
 - **Command line** under the log: `help` lists the commands (`list`, `info`,
   `put`, `get`, `delete`, `pcdelete`, `ping`, `keepalive`, `sysex`, `log save`, ...);
-  G1on family also `patch [NAME.syx]` (current patch rows; editor mode, no PC
-  mode, so unsaved edits stay; optionally saved to the PC folder), `knob SLOT
-  PARAM VALUE` (set live, not saved), `program N` (Program Change; unsaved
-  edits are lost), `current` (current patch number), `settings` (tempo, tuner,
-  rhythm, looper and other global settings, read-only), `patchinfo` (patch count
-  and size) and `status`; `patch` also shows the name, level, effects and
-  expression pedal settings;
+  more for the G1on family below;
   suggestions for commands and file names appear while typing (Tab or click
   takes one, Up / Down choose, Esc hides);
   `*` / `?` work in names, `-y` skips confirmations; several lines run in order.
 - **Offline**: a service worker caches the app; after one visit it starts
   without a connection. New versions show on the load after they were fetched
   (bump `CACHE` in `service-worker.js` with each release).
+
+## Patch commands (G1on family)
+
+Typed in the command line. The commands themselves save nothing on the pedal,
+except the switch with `program N --fast`.
+
+| Command | What it does |
+|---|---|
+| `patch [NAME.syx]` | show the current patch (name, level, effects, expression pedal), unsaved edits included; optionally save it to the PC folder |
+| `getpatch N [NAME.syx]` | the same for saved patch N (0..99), without switching to it. If N is the current patch, the pedal may send the edited version: switch to another patch first for a reliable backup |
+| `sendpatch NAME.syx` | load a file from `patch` or `getpatch` into the current patch (replaces unsaved edits; needs auto save off) |
+| `name TEXT` | rename the current patch: up to 10 letters, digits, spaces |
+| `level N` | level of the current patch, 0..120 |
+| `knob SLOT PARAM VALUE` | set one parameter of the current patch |
+| `program N` | switch to patch N; unsaved edits are dropped |
+| `program N --fast` | the pedal's default way to change patches over MIDI, about 1 s faster: it **saves** edited changes to the old patch |
+| `tuner on\|off` | open / close the tuner |
+| `current`, `settings`, `patchinfo`, `status` | patch number, global settings, patch count and size, status (read-only) |
+
+Save on the pedal to keep a change made with `sendpatch`, `name`, `level` or
+`knob`. The PC list shows `.syx` files only with "show all" on; `sendpatch`
+finds them either way.
 
 ## Not yet
 
@@ -158,7 +176,7 @@ python -m http.server 8000
 | File | What |
 |---|---|
 | `js/main.js` | UI: panels, selection, drag and drop, preview, operations |
-| `js/zoomg1.js` | G1on protocol (same bytes as Custom-Zoom-ZDL-Effects' Python tools: files, flash read, `patch` / `knob` / `program`); device table |
+| `js/zoomg1.js` | G1on protocol (same bytes as Custom-Zoom-ZDL-Effects' Python tools: files, flash read, `patch` / `getpatch` / `sendpatch` / `name` / `level` / `knob` / `program`); device table |
 | `js/zoomms.js` | MultiStomp protocol (file commands as themanro's `file_probe.html`), `FLST_SEQ.ZDT` record add / remove (both families) |
 | `js/midi.js` | Web MIDI: one SysEx out, all replies until quiet |
 | `js/zdl.js` | ZDL header, ELF symbols, descriptor, picture RLE decode |
@@ -170,6 +188,7 @@ python -m http.server 8000
 | `tests/ui.test.html` | the app with the G1Xon backup as a fake PC folder |
 | `tests/pedal.test.html` | the app against a fake G1Xon (fake Web MIDI, flash backup + saved `FLST_SEQ.ZDT`) |
 | `tests/g1list.test.html` | the app against a fake G1Xon file system (in-memory, no MIDI): effect list kept up to date on upload, id clash, delete; gid without a group; no list; a pedal that writes its own list over the upload (old list written back, download, no delete) |
+| `tests/patch.test.html` | the app against a fake B1Xon and an in-memory PC folder: `getpatch` into a file, `sendpatch` from it, `name`, `level`, `tuner`, `program` (no fixtures needed) |
 | `tests/ms.test.html` | the app against a fake MS-70CDR (in-memory files): upload, id clash, delete, list records, write message = `file_probe.html`'s, keep-alive |
 
 Tests: serve this folder (`python -m http.server 8000`) and open
