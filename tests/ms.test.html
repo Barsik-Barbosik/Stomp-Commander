@@ -56,7 +56,7 @@ function reply(m) {
     case 0x26: {
       const n = find?.shift();
       if (!n) return [[0x52, 0, DEV, 0x60, 0x03, 0x7A, 0x7F, 0x7F, 0x7F, 0x0F]];
-      return [[0x52, 0, DEV, 0x60, 0x04, sub, 0, 0, 0, 0, 0, 0, 0, 0, ...asc(n.padEnd(15, '\0')), ...u35(fs.get(n).length)]];
+      return [[0x52, 0, DEV, 0x60, 0x04, sub, 0, 0, 0, 0, 0, 0, 0, 0, ...asc(n.padEnd(12, '\0') + '\b\b\b'), ...u35(fs.get(n).length)]];
     }
     case 0x29: return [[0x52, 0, DEV, 0x60, 0x04, 0x29, 0, 0, 0, 0, ...u35(700 * 4090), ...u35(34 * 4090)]];
     case 0x20:

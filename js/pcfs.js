@@ -40,6 +40,21 @@ export async function exists(dir, name) {
   try { await dir.getFileHandle(name); return true; } catch { return false; }
 }
 
+// A new subfolder, or an existing empty one; null if it has something in it.
+export async function newFolder(dir, name) {
+  const sub = await dir.getDirectoryHandle(name, { create: true });
+  for await (const _ of sub.values()) return null;
+  return sub;
+}
+
+// True if newFolder() would work: no such subfolder, or an empty one. Creates nothing.
+export async function folderFree(dir, name) {
+  let sub;
+  try { sub = await dir.getDirectoryHandle(name); } catch (e) { return e.name === 'NotFoundError'; }
+  for await (const _ of sub.values()) return false;
+  return true;
+}
+
 export async function write(dir, name, data) {
   const h = await dir.getFileHandle(name, { create: true });
   const w = await h.createWritable();

@@ -102,7 +102,8 @@ export class Midi {
 
   // Send one SysEx; resolve with all replies (stops `quiet` ms after the last one, at most `timeout` ms).
   // Other replies (e.g. Program Change) go to the `others` array when it is given.
-  xfer(body, { timeout = 1000, quiet = 50, others = null } = {}) {
+  // `until(reply)`: stop at once after the first reply it accepts.
+  xfer(body, { timeout = 1000, quiet = 50, others = null, until = null } = {}) {
     const run = () => new Promise((resolve, reject) => {
       if (!this.isOpen) { reject(new Error('MIDI port not open')); return; }
       const replies = [];
@@ -122,7 +123,7 @@ export class Midi {
       this.collector = r => {
         this.log('<< ' + hex(r), 'sysex');
         replies.push(r);
-        got();
+        if (until?.(r)) { clearTimeout(timer); finish(); } else got();
       };
       if (others) {
         this.shortCollector = m => {

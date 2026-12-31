@@ -26,6 +26,7 @@ export class ZoomMS extends ZoomG1 {
   // 51 (editor off) reloads the patch from flash, losing unsaved edits. Patch / knob commands
   // need 50 first and should send it themselves; never send 51.
   session(fn) { return fn(); }
+  readSession(fn) { return fn(); }
 
   // A 12-character 8.3 name has no 00 after it.
   async find(first, pattern = '*') {
@@ -165,6 +166,7 @@ export class ZoomMS extends ZoomG1 {
   async program() { throw new Error('program: G1on family only'); }
   async tuner() { throw new Error('tuner: G1on family only'); }
   async savedPatch() { throw new Error('getpatch: G1on family only'); }
+  async getPatches() { throw new Error('getpatches: G1on family only'); }
   async rename() { throw new Error('name: G1on family only'); }
   async level() { throw new Error('level: G1on family only'); }
   async sendPatch() { throw new Error('sendpatch: G1on family only'); }

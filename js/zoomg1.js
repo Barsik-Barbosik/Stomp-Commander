@@ -138,18 +138,32 @@ export class ZoomG1 {
     return replies.filter(r => r[0] === ZOOM && r[1] === 0x00 && r[2] === this.dev);
   }
 
-  pcmode(on) { return this.cmd([on ? 0x52 : 0x53]); }   // not acked on G1Xon fw 1.21
+  // Not acked on G1Xon fw 1.21. The pause: a pedal hung on a 53 sent right after a reply (once; cause not proven).
+  async pcmode(on) {
+    if (!on) await sleep(50);
+    return this.cmd([on ? 0x52 : 0x53]);
+  }
 
   // PC mode on for the operation, off afterwards so the pedal returns to its normal screen.
+  // On and off each make the pedal load the current patch again, and a patch with several big
+  // effects can crash it there: only for writes, as many of them as possible in one session.
   async session(fn) {
     await this.pcmode(true);
     try { return await fn(); } finally { await this.pcmode(false); }
   }
 
+  // For operations that only read: the 60 commands answer without PC mode, so the patch is not
+  // loaded again. A pedal that doesn't answer gets the session after all.
+  async readSession(fn) {
+    return await this.diskUsage() ? fn() : this.session(fn);
+  }
+
   async find(first, pattern = '*') {
-    for (const r of await this.cmd([0x60, first ? 0x25 : 0x26, 0x00, 0x00], pattern)) {
-      if (r.length >= 34 && r[4] === 0x04) {
-        const raw = r.slice(14, 29);
+    // One reply per request: go on as soon as it is in.
+    const match = r => r.length >= 34 && r[3] === 0x60 && r[4] === 0x04;
+    for (const r of await this.cmd([0x60, first ? 0x25 : 0x26, 0x00, 0x00], pattern, { until: match })) {
+      if (match(r)) {
+        const raw = r.slice(14, 26);   // 8.3: a 12-character name has no 00 after it, but leftover bytes
         const end = raw.indexOf(0);
         return { name: String.fromCharCode(...(end < 0 ? raw : raw.slice(0, end))), size: fromU35(r.slice(29, 34)) };
       }
@@ -191,8 +205,10 @@ export class ZoomG1 {
   // Raw SPI flash read (read-only OS sub-command 0x30). Keep `length` <= 768: bigger replies
   // got lost on Windows and left the pedal deaf until a replug.
   async flashRead(addr, length) {
-    for (const r of await this.cmd([0x60, 0x30, ...u35(addr), ...u35(length)])) {
-      if (r.length > 15 && r[4] === 0x04 && r[5] === 0x30) {
+    // One reply per request: go on as soon as it is in.
+    const match = r => r.length > 15 && r[3] === 0x60 && r[4] === 0x04 && r[5] === 0x30;
+    for (const r of await this.cmd([0x60, 0x30, ...u35(addr), ...u35(length)], null, { until: match })) {
+      if (match(r)) {
         const n = r[8] | (r[9] << 7);
         const block = Uint8Array.from(unpack7(r.slice(10, -5)).slice(0, n));
         const crc = (r.at(-5) | (r.at(-4) << 7) | (r.at(-3) << 14) | (r.at(-2) << 21) | ((r.at(-1) & 0x0F) << 28)) >>> 0;
@@ -231,7 +247,7 @@ export class ZoomG1 {
     const t = await this.readFlash(pos, 2 * FS_BLOCK);
     const files = new Map();
     for (let o = 8; o + FS_ITEM <= t.length; o += FS_ITEM) {
-      if (t.subarray(o, o + 8).every(b => b === 0xFF)) continue;
+      if (t.subarray(o, o + 8).every(b => b === 0xFF) || t[o + 3] === 0) continue;   // unused, or a deleted file (FF -> 00)
       const raw = t.subarray(o + 8, o + 20);
       const end = raw.indexOf(0);
       const name = String.fromCharCode(...(end < 0 ? raw : raw.subarray(0, end)));
@@ -270,6 +286,25 @@ export class ZoomG1 {
     throw new Error(`${name}: block chain does not end`);
   }
 
+  // The whole file system as raw bytes.
+  async readImage(progress) {
+    const head = await this.flashRead(FS_BASE, 16);
+    if (!FS_MAGIC.every((b, i) => head[i] === b)) throw new Error('no Zoom file system at 0xA5000 in the flash');
+    const out = new Uint8Array(le16(head, 8) * FS_BLOCK);
+    for (let at = 0; at < out.length; at += READ_CHUNK) {
+      out.set(await this.flashRead(FS_BASE + at, Math.min(READ_CHUNK, out.length - at)), at);
+      progress?.(Math.min(at + READ_CHUNK, out.length), out.length);
+    }
+    return out;
+  }
+
+  // The same object, but fileTable() and readFile() take their bytes from a readImage() result.
+  onImage(image) {
+    return Object.assign(Object.create(this), {
+      flashRead: async (addr, length) => image.slice(addr - FS_BASE, addr - FS_BASE + length),
+    });
+  }
+
   // The first `length` bytes of a file (at most one data block), e.g. a ZDL's 76-byte header:
   // one flash read instead of the whole file. `ent` is a fileTable() entry.
   async readHead(ent, length) {
@@ -288,10 +323,12 @@ export class ZoomG1 {
     try {
       for (let off = 0; off < data.length; off += 512) {
         const chunk = data.subarray(off, off + 512);
-        const chk = await this.cmd([0x60, 0x05, 0x00]);
+        // One reply per request: go on as soon as the good one is in.
+        const chk = await this.cmd([0x60, 0x05, 0x00], null, { until: r => same(r.slice(3), CHECK_OK) });
         if (!chk.some(r => same(r.slice(3), CHECK_OK))) throw new Error(`status check before offset ${off} failed: ${fmt(chk)}`);
         const crc = (crc32(chunk) ^ 0xFFFFFFFF) >>> 0;
-        const rep = await this.cmd([0x60, 0x23, 0x40, 0, 0, 0, 0, ...u35(chunk.length), ...pack7(chunk), ...u35(crc), 0x00]);
+        const rep = await this.cmd([0x60, 0x23, 0x40, 0, 0, 0, 0, ...u35(chunk.length), ...pack7(chunk), ...u35(crc), 0x00],
+          null, { until: r => r[3] === 0x60 && r[4] === 0x04 });
         if (!rep.length || rep[0][4] !== 0x04) throw new Error(`write at offset ${off} refused: ${fmt(rep)}`);
         if (progress) progress(off + chunk.length, data.length);
       }
@@ -324,6 +361,28 @@ export class ZoomG1 {
     if (!(n >= 0 && n <= 99)) throw new Error('getpatch: patch 0..99');
     await this.cmd([0x50]);
     return (await this.cmd([0x09, 0x00, 0x00, n])).find(r => r.length >= 137 && r[3] === 0x08 && r[6] === n) ?? null;
+  }
+
+  // All 100 saved patches as checked 08 replies (without F0 / F7), as tools/g1on_sysex.py getpatches:
+  // each request goes out as soon as the reply before it is in. A damaged reply is asked for once
+  // more; no reply is not (sends to a deaf pedal pile up). `each(n, reply)` after every patch.
+  async getPatches(each) {
+    await this.cmd([0x50]);
+    const out = [];
+    for (let n = 0; n < 100; n++) {
+      const match = r => r.length > 6 && r[3] === 0x08 && r[6] === n;
+      const ask = async () => {
+        const r = (await this.cmd([0x09, 0x00, 0x00, n], null, { until: match })).find(match);
+        if (!r) throw new Error(`getpatches: no reply for patch ${n}; nothing written`);
+        return r;
+      };
+      let r = await ask();
+      if (!savedPatchOk(r)) r = await ask();
+      if (!savedPatchOk(r)) throw new Error(`getpatches: patch ${n}: damaged reply (length or check bytes); nothing written`);
+      out.push(r);
+      each?.(n, r);
+    }
+    return out;
   }
 
   // The 112 bytes of the current patch, or null.
@@ -424,6 +483,13 @@ export class ZoomG1 {
   }
 }
 
+// Check an 08 reply: 52 00 dev 08 00 00 n 70 00 <128 packed> <5 check bytes>.
+function savedPatchOk(r) {
+  if (r.length !== 142 || r[7] !== 0x70 || r[8] !== 0x00) return false;
+  const u = unpack7(r.slice(9, 137));
+  return u.length === 112 && same(u35((crc32(u) ^ 0xFFFFFFFF) >>> 0), r.slice(137));
+}
+
 // The 128 packed patch bytes of a file: a `patch` dump (F0 52 00 dev 28 <128> F7), a `getpatch` dump
 // (F0 52 00 dev 08 00 00 n 70 00 <128> <5 check> F7) or the 128 bytes alone. null = no patch in it.
 export function patchFromFile(data) {
@@ -485,12 +551,14 @@ function pedalTarget(dst) {
   return `raw 0x${dst.toString(16).padStart(2, '0')}`;
 }
 
+// Name of a 112-byte patch, 10 characters.
+export const patchName = u => String.fromCharCode(...u.slice(101, 111).map(b => (b >= 0x20 && b < 0x7F ? b : 0x20)));
+
 // Lines describing a 112-byte patch (the 29 / 08 payload, unpacked): 5 slots x 18 bytes
 // (bit 0 = on, bits 1..29 = effect id = gid << 24 | fxid), byte 90 bits 5..7 = slots used,
 // bit offsets 728 level, 735 pedal destination, 743 / 771 pedal range min / max, bytes 101..110 name.
 export function describePatch(u) {
-  const name = String.fromCharCode(...u.slice(101, 111).map(b => (b >= 0x20 && b < 0x7F ? b : 0x20)));
-  const lines = [`name '${name}', level ${bits(u, 728, 7)}, slots used ${u[90] >> 5}`];
+  const lines = [`name '${patchName(u)}', level ${bits(u, 728, 7)}, slots used ${u[90] >> 5}`];
   for (let s = 0; s < 5; s++) {
     const row = u.slice(s * 18, s * 18 + 18);
     const fx = bits(row, 1, 29);

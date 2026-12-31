@@ -4,16 +4,18 @@ import * as pcfs from './pcfs.js';
 import * as idb from './idb.js';
 import { parseZdl, drawPicture, groupName } from './zdl.js';
 import { Midi, hex } from './midi.js';
-import { ZoomG1, DEVICES, BLOCK, LIST_FILE, parseEffectList, GLOBAL_FIELDS, describePatch, patchFromFile, unpack7 } from './zoomg1.js';
+import { ZoomG1, DEVICES, BLOCK, LIST_FILE, parseEffectList, GLOBAL_FIELDS, describePatch, patchName, patchFromFile, unpack7 } from './zoomg1.js';
 import { ZoomMS, effectListAdd, effectListRemove } from './zoomms.js';
 import { KeepAlive, INTERVAL } from './keepalive.js';
 import { runCommand, suggest } from './cli.js';
 
-export const VERSION = '1.0.3';
+export const VERSION = '1.0.4';
 const DRAG_TYPE = 'application/x-stomp-commander';
 
 const $ = id => document.getElementById(id);
 const isZdlName = name => /\.zdl$/i.test(name);
+// The PC list shows these without "All files": effects and Vampire's captures (.amp) and cabinets (.wav).
+const isPedalFile = name => /\.(zdl|amp|wav)$/i.test(name);
 // An effect id as shown: gid + fxid, e.g. 7 + 520 (identity is both together).
 const fxidText = (gid, fxid) => `${gid} + ${fxid}`;
 const byName = (a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
@@ -178,17 +180,22 @@ const LIST_SVG = '<svg viewBox="0 0 24 16" width="22" height="15" aria-hidden="t
 const DRUM_SVG = '<svg viewBox="0 0 24 16" width="22" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4">'
   + '<ellipse cx="12" cy="6.5" rx="7" ry="2.2"/><path d="M5 6.5v5.5c0 1.2 3.1 2.2 7 2.2s7-1 7-2.2V6.5"/>'
   + '<path d="M8 8.6v5.3M12 8.8v5.4M16 8.6v5.3"/><path d="M14 5.5L21 1M10 5.5L4 1"/></svg>';
+const AMP_SVG = '<svg viewBox="0 0 24 16" width="22" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4">'
+  + '<rect x="2" y="2.5" width="20" height="11" rx="1.5"/><path d="M2 7h20"/><circle cx="6" cy="10.3" r=".8"/><circle cx="10" cy="10.3" r=".8"/><circle cx="14" cy="10.3" r=".8"/><path d="M18 9v2.6"/></svg>';
+const CAB_SVG = '<svg viewBox="0 0 24 16" width="22" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4">'
+  + '<rect x="4" y="1" width="16" height="14" rx="1.5"/><circle cx="12" cy="8" r="5"/><circle cx="12" cy="8" r="1.6"/></svg>';
 const FOLDER_SVG = '<svg viewBox="0 0 24 16" width="22" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round">'
   + '<path d="M3 2.5h6l2 2h10v9.5H3z" fill="currentColor" fill-opacity=".18"/></svg>';
 const UP_SVG = '<svg viewBox="0 0 24 16" width="22" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round">'
   + '<path d="M3 2.5h6l2 2h10v9.5H3z" fill="currentColor" fill-opacity=".18"/><path d="M12 12.5V7M9.5 9.5L12 7l2.5 2.5"/></svg>';
 const ICONS = {
   zdl: [MISSING_SVG, 'No picture'], zdt: [LIST_SVG, 'Effect list'], raw: [DRUM_SVG, 'Drum sample data'],
+  amp: [AMP_SVG, 'Amp capture'], wav: [CAB_SVG, 'Cabinet IR or other sound (WAV)'],
   dir: [FOLDER_SVG, 'Folder (double-click to open)'], up: [UP_SVG, 'Parent folder (double-click or Backspace)'],
 };
-const fileType = name => (/\.(zdl|zdt|raw)$/i.exec(name) || [])[1]?.toLowerCase();
+const fileType = name => (/\.(zdl|zdt|raw|amp|wav)$/i.exec(name) || [])[1]?.toLowerCase();
 
-// Row picture: a ZDL's screen picture, else an icon for ZDL (no picture), ZDT and RAW files.
+// Row picture: a ZDL's screen picture, else an icon for ZDL (no picture), ZDT, RAW, AMP and WAV files.
 function thumb(raw, type) {
   if (!raw) {
     const s = document.createElement('span');
@@ -379,6 +386,7 @@ function infoRows(e, z, cat) {
 function preview(side, name) {
   const info = $('preview-info');
   const canvas = $('preview');
+  iconWanted = null;
   const e = side === 'pc' ? pc.entries.find(x => x.name === name) : pedal.files.find(x => x.name === name);
   if (!e || e.kind === 'dir') {
     drawPicture(canvas, null);
@@ -388,9 +396,12 @@ function preview(side, name) {
   const twin = side === 'pedal' ? pcTwin(e) : null;
   const z = side === 'pc' ? e.zdl : twin?.zdl;
   drawPicture(canvas, z?.picture || null);
-  if (!z?.picture) noPicture(canvas);
+  const icon = fileType(e.name) !== 'zdl' && ICONS[fileType(e.name)];   // these files have no screen picture
+  if (icon) iconPicture(canvas, icon[0]);
+  else if (!z?.picture) noPicture(canvas);
   const cat = catOf(side, e);
   const rows = infoRows(e, z, cat);
+  if (icon) rows.unshift(['Type', icon[1]]);
   const h = document.createElement('h3');
   h.textContent = e.name;
   const dl = document.createElement('dl');
@@ -418,13 +429,27 @@ function preview(side, name) {
   }
   const note = document.createElement('p');
   note.className = 'dim';
-  if (side === 'pedal') note.textContent = (twin ? 'Picture from the PC copy (same name and size).' : 'Copy it to the PC to see its picture (a PC file with the same name and size shows it).')
+  if (side === 'pedal' && !icon) note.textContent = (twin ? 'Picture from the PC copy (same name and size).' : 'Copy it to the PC to see its picture (a PC file with the same name and size shows it).')
     + (cat?.from === LIST_FILE ? ` Group from ${LIST_FILE}.` : '');
   else if (z?.error) note.textContent = `Could not read it: ${z.error}`;
   else if (isZdlName(e.name) && z && !z.isZdl) note.textContent = 'Not a ZDL (no Zoom header).';
   else if (z?.isZdl && !z.picture) note.textContent = 'No screen picture (a library or helper file).';
   if (note.textContent) parts.push(note);
   info.replaceChildren(...parts);
+}
+
+// A file type's row icon, large. The image loads later: skipped if another file was selected by then.
+let iconWanted = null;
+function iconPicture(canvas, svg) {
+  const img = new Image();
+  iconWanted = img;
+  img.onload = () => {
+    if (iconWanted !== img) return;
+    const w = canvas.width * 0.6, h = w * 2 / 3;
+    canvas.getContext('2d').drawImage(img, (canvas.width - w) / 2, (canvas.height - h) / 2, w, h);
+  };
+  img.src = 'data:image/svg+xml,' + encodeURIComponent(svg.replace('<svg ', '<svg xmlns="http://www.w3.org/2000/svg" ')
+    .replace(/width="22" height="15"/, 'width="240" height="160"').replaceAll('currentColor', '#8a8a84'));
 }
 
 function noPicture(canvas) {
@@ -589,7 +614,7 @@ async function refreshPc(newDir = false) {
   pc.urls.forEach(u => URL.revokeObjectURL(u));
   pc.urls = [];
   pc.patches = entries.filter(e => e.kind === 'file' && /\.syx$/i.test(e.name)).map(e => e.name);   // also when the list hides them
-  pc.entries = entries.filter(e => e.kind === 'dir' || pc.showAll || isZdlName(e.name));
+  pc.entries = entries.filter(e => e.kind === 'dir' || pc.showAll || isPedalFile(e.name));
   if (newDir) { pc.sel.clear(); pc.anchor = null; }
   else pc.sel = new Set([...pc.sel].filter(n => pc.entries.some(e => e.name === n)));
   for (const e of pc.entries) if (e.kind === 'file') e.zdl = parsed.get(`${e.name}|${e.size}|${e.mtime}`);
@@ -797,7 +822,7 @@ async function refreshPedal() {
   const empty = $('pedal-list').querySelector('.empty');
   const idle = empty.textContent;
   if (!pedal.files.length) empty.textContent = 'Connected. Loading file list…';
-  const r = await op('Reading the pedal’s file list…', z => z.session(async () => {
+  const r = await op('Reading the pedal’s file list…', z => z.readSession(async () => {
     const files = await z.listing();
     const du = await z.diskUsage();
     let flst = null;
@@ -893,6 +918,49 @@ async function pedalIds(z, files) {
   }
   if (read) log(`Read the effect ids of ${read} pedal file${read === 1 ? '' : 's'}`);
   return out;
+}
+
+const two = v => String(v).padStart(2, '0');
+
+function timeStamp() {
+  const d = new Date();
+  return `${d.getFullYear()}${two(d.getMonth() + 1)}${two(d.getDate())}_${two(d.getHours())}${two(d.getMinutes())}${two(d.getSeconds())}`;
+}
+
+// 00.syx .. 99.syx and ALL.syx from getPatches() rows.
+async function writePatches(dir, rows, step) {
+  const syx = r => [0xF0, ...r, 0xF7];
+  await eachOf([...rows.entries()], async ([n, r]) => { await pcfs.write(dir, `${two(n)}.syx`, Uint8Array.from(syx(r))); step(); });
+  await pcfs.write(dir, 'ALL.syx', Uint8Array.from(rows.flatMap(syx)));
+}
+
+// fn on every item, 8 at a time: Chrome takes about 0.3 s per written file. The first error ends it.
+async function eachOf(items, fn) {
+  const queue = [...items];
+  let failed = false;
+  const work = async () => {
+    while (queue.length && !failed) {
+      try { await fn(queue.shift()); } catch (e) { failed = true; throw e; }
+    }
+  };
+  const done = await Promise.allSettled(Array.from({ length: 8 }, work));
+  const bad = done.find(r => r.status === 'rejected');
+  if (bad) throw bad.reason;
+}
+
+// Writing many files to the PC: locks the panels and shows the progress; `fn(step)` calls step() per file.
+async function writing(total, fn) {
+  busyOps++;
+  status('Writing files to the PC…');
+  let n = 0;
+  progress(0, total);
+  try {
+    return await fn(() => progress(++n, total));
+  } finally {
+    busyOps--;
+    progress(null);
+    renderButtons();
+  }
 }
 
 // items: [{ name, data: Uint8Array }]
@@ -1104,7 +1172,7 @@ async function copyToPc(names, yes = false) {
     jobs.push(f);
   }
   if (!jobs.length) return;
-  await op('Reading the pedal’s file table…', z => z.session(async () => {
+  await op('Reading the pedal’s file table…', z => z.readSession(async () => {
     const table = await z.fileTable();
     for (const f of jobs) {
       status(`Copying ${f.name} to the PC…`);
@@ -1260,6 +1328,89 @@ const api = {
     log(`Saved patch ${n}:`);
     for (const line of describePatch(unpack7(r.slice(9, 137)).slice(0, 112))) log('   ' + line);
     if (name) await savePatch(name, [r]);
+  },
+  // All patches, all files, the raw image they come from and the pedal's list, in a new folder.
+  // Everything is read before the first file is written.
+  backup: async name => {
+    if (!g1Only('backup')) return;
+    if (!pcDir()) { log('Pick a PC folder first.', 'warn'); return; }
+    const folder = name || `backup_${timeStamp()}`;
+    const dir = pcDir(), path = `${pcPath()}/${folder}`;
+    if (!await pcfs.folderFree(dir, folder)) { log(`FAIL ${path} is not empty; nothing written`, 'err'); return; }
+    const t0 = performance.now();
+    const got = await op('Full backup: reading all patches…', z => z.readSession(async () => {
+      const current = await z.currentPatch();
+      const rows = await z.getPatches((n) => progress(n + 1, 100));
+      status('Full backup: reading the file list…');
+      const files = await z.listing();
+      status('Full backup: reading all files…');
+      return { z, current, rows, files, image: await z.readImage((d, t) => progress(d, t)) };
+    }));
+    if (!got) return;
+    try {
+      const im = got.z.onImage(got.image), table = await im.fileTable();
+      const sub = await pcfs.newFolder(dir, folder);
+      if (!sub) { log(`FAIL ${path} is not empty; nothing written`, 'err'); return; }
+      log(`Everything read in ${((performance.now() - t0) / 1000).toFixed(0)} s; writing ${got.files.length + 103} files…`);
+      await refreshPc();   // shows the new folder
+      let good = 0;
+      await writing(got.files.length + 100, async step => {
+        await writePatches(await pcfs.newFolder(sub, 'patches'), got.rows, step);
+        await pcfs.write(sub, 'fs.bin', got.image);
+        await pcfs.write(sub, 'list.txt', new TextEncoder().encode(got.files.map(f => `${String(f.size).padStart(8)}  ${f.name}\n`).join('')));
+        const out = await pcfs.newFolder(sub, 'files');
+        await eachOf(got.files, async f => {
+          try {
+            const data = await im.readFile(f.name, table);
+            if (data.length !== f.size) throw new Error(`${data.length} bytes in the flash, the list says ${f.size}`);
+            await pcfs.write(out, f.name, data);
+            good++;
+          } catch (e) {
+            log(`FAIL ${f.name}: ${e.message.replace(`${f.name}: `, '')}`, 'err');
+          }
+          step();
+        });
+      });
+      const listed = new Set(got.files.map(f => f.name.toUpperCase()));
+      const extra = [...table.keys()].filter(n => !listed.has(n));
+      for (const n of extra) log(`FAIL ${n}: in the flash file table, but not listed`, 'err');
+      const ok = good === got.files.length && !extra.length;
+      log(`${ok ? 'OK' : 'FAIL'} ${got.rows.length} patches, ${good} of ${got.files.length} files in ${((performance.now() - t0) / 1000).toFixed(0)} s -> ${path}`, ok ? 'ok' : 'err');
+      if (got.current !== null) log(`Patch ${got.current} is the current one; with unsaved edits the pedal may have sent the edited version.`);
+    } catch (e) {
+      log(`FAIL backup to ${path}: ${e.message}`, 'err');
+    }
+    await refreshPc();
+  },
+  // Everything is read before the first file is written.
+  getPatches: async name => {
+    if (!g1Only('getpatches')) return;
+    if (!pcDir()) { log('Pick a PC folder first.', 'warn'); return; }
+    const folder = name || `patches_${timeStamp()}`;
+    const dir = pcDir(), path = `${pcPath()}/${folder}`;
+    let current, took;
+    const rows = await op('Reading all patches…', async z => {
+      current = await z.currentPatch();
+      const t0 = performance.now();
+      const out = await z.getPatches((n, r) => {
+        log(`${String(n).padStart(3)}  ${patchName(unpack7(r.slice(9, 137)))}`);
+        progress(n + 1, 100);
+      });
+      took = (performance.now() - t0) / 1000;
+      return out;
+    });
+    if (!rows) return;
+    try {
+      const sub = await pcfs.newFolder(dir, folder);
+      if (!sub) { log(`FAIL ${path} is not empty; nothing written`, 'err'); return; }
+      await refreshPc();   // shows the new folder
+      await writing(rows.length, step => writePatches(sub, rows, step));
+      log(`OK ${rows.length} patches in ${took.toFixed(1)} s -> ${path}`, 'ok');
+      if (current !== null) log(`Patch ${current} is the current one; with unsaved edits the pedal may have sent the edited version.`);
+    } catch (e) {
+      log(`FAIL can't write the patches to ${path}: ${e.message}`, 'err');
+    }
+    await refreshPc();
   },
   sendpatch: async (name, yes) => {
     if (!g1Only('sendpatch')) return;

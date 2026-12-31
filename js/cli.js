@@ -23,6 +23,8 @@ const COMMANDS = [
   { name: 'keepalive', usage: 'keepalive', text: 'keep-alive state (a ping every 30 s while connected)' },
   { name: 'patch', usage: 'patch [NAME.syx]', text: 'current patch rows (G1on family; keeps unsaved edits), optionally saved to the PC folder' },
   { name: 'getpatch', usage: 'getpatch N [NAME.syx]', text: 'read saved patch N 0..99 from the pedal without switching to it (G1on), optionally into a file in the PC folder' },
+  { name: 'backup', usage: 'backup [FOLDER]', text: 'full backup into a new folder inside the PC folder: all patches and all files (G1on; only reads, about 4 minutes)' },
+  { name: 'getpatches', usage: 'getpatches [FOLDER]', text: 'read all 100 saved patches into a new folder inside the PC folder (G1on; keeps unsaved edits)' },
   { name: 'sendpatch', usage: 'sendpatch NAME.syx [-y]', text: 'load a patch / getpatch file into the current patch, not saved (G1on; replaces unsaved edits)', args: 'syx', one: true },
   { name: 'name', usage: 'name TEXT', text: 'rename the current patch, not saved (G1on; up to 10 characters: letters, digits, space)' },
   { name: 'level', usage: 'level N', text: 'level of the current patch 0..120, not saved (G1on)' },
@@ -161,6 +163,11 @@ export async function runCommand(line, api) {
     case 'getpatch':
       if (!/^\d{1,2}$/.test(args[0] ?? '') || args.length > 2 || (args[1] && !/^[^\\/:*?"<>|]+$/.test(args[1]))) { log('getpatch N [NAME.syx] (0..99, a file name in the PC folder)', 'warn'); break; }
       await api.getpatch(Number(args[0]), args[1]);
+      break;
+    case 'backup':
+    case 'getpatches':
+      if (args.length > 1 || (args[0] && (/[\\/:*?"<>|]/.test(args[0]) || /^\.+$/.test(args[0])))) { log(`${cmd.toLowerCase()} [FOLDER]: a folder name without spaces`, 'warn'); break; }
+      await (cmd.toLowerCase() === 'backup' ? api.backup(args[0]) : api.getPatches(args[0]));
       break;
     case 'sendpatch':
       if (!args[0]) { log('sendpatch NAME.syx [-y]', 'warn'); break; }

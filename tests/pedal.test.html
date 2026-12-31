@@ -51,9 +51,13 @@ const victim = files.find(f => f.size > 4090 && !f.name.startsWith('FLST'));
 // Fake pedal: answers like the G1Xon (messages without F0 / F7).
 let findAt = 0;
 const counts = {};
+// ?strict: a pedal that runs the 60 commands only in PC mode.
+const strict = location.search === '?strict', pcSent = [];
+let pcMode = false;
 function reply(m) {
   if (m[0] === 0x7E) return [[0x7E, 0x00, 0x06, 0x02, 0x52, 0x64, 0x00, 0x01, 0x00, 0x31, 0x2E, 0x32, 0x31]];
-  if (m[0] !== 0x52 || m[3] !== 0x60) return [];
+  if (m[3] === 0x52 || m[3] === 0x53) { pcMode = m[3] === 0x52; pcSent.push(m[3].toString(16)); }
+  if (m[0] !== 0x52 || m[3] !== 0x60 || (strict && !pcMode)) return [];
   const sub = m[4];
   counts[sub] = (counts[sub] || 0) + 1;
   if (sub === 0x25 || sub === 0x26) {
@@ -61,7 +65,7 @@ function reply(m) {
     const f = files[findAt++];
     if (!f) return [[0x52, 0, 0x64, 0x60, 0x03, 0x7A, 0x7F, 0x7F, 0x7F, 0x0F]];
     const r = [0x52, 0, 0x64, 0x60, 0x04, sub, 0, 0, 0, 0, 0, 0, 0, 0];
-    const nm = Array.from(f.name.padEnd(15, '\0'), c => c.charCodeAt(0));
+    const nm = Array.from((f.name.padEnd(12, '\0') + '\b\b\b'), c => c.charCodeAt(0));
     return [[...r, ...nm, ...u35(f.size)]];
   }
   if (sub === 0x29) return [[0x52, 0, 0x64, 0x60, 0x04, 0x29, 0, 0, 0, 0, ...u35(778 * 4090), ...u35(3 * 4090)]];
@@ -114,7 +118,7 @@ const t1 = performance.now();
 while (!document.querySelector('#pedal-list tbody tr') && performance.now() - t1 < 60000) await new Promise(r => setTimeout(r, 200));
 const reconnect = `rows after disconnect ${goneAfter}, after reconnect ${document.querySelectorAll('#pedal-list tbody tr').length}`;
 const icons = t => document.querySelectorAll(`#pedal-list .thumb-missing[title="${t}"]`).length;
-document.body.dataset.result = `${reconnect}; locked while reading ${sawLocked}, unlocked after ${!document.body.classList.contains('locked')}; icons: no picture ${icons('No picture')}, list ${icons('Effect list')}, drum ${icons('Drum sample data')}; rows ${rows.length}, with group ${withCat}; COMP ${cat('COMP.ZDL')}, _B_BOOST ${cat('_B_BOOST.ZDL')}, _DI5 ${cat('_DI5.ZDL')}, `
+document.body.dataset.result = `${strict ? 'strict: ' : ''}PC mode messages ${pcSent.join(' ') || 'none'} (${(strict ? pcSent.join() === '52,53,52,53' : !pcSent.length) ? 'ok' : 'WRONG'}); ${reconnect}; locked while reading ${sawLocked}, unlocked after ${!document.body.classList.contains('locked')}; icons: no picture ${icons('No picture')}, list ${icons('Effect list')}, drum ${icons('Drum sample data')}; rows ${rows.length}, with group ${withCat}; COMP ${cat('COMP.ZDL')}, _B_BOOST ${cat('_B_BOOST.ZDL')}, _DI5 ${cat('_DI5.ZDL')}, `
   + `DRUMBOX ${cat('DRUMBOX.ZDL') || '-'}; flash reads ${counts[0x30]}; groups in order: ${order}; title: ${document.getElementById('pedal-title').innerHTML}`;
 </script>
 </body>

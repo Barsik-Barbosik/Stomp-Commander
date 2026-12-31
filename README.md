@@ -41,15 +41,19 @@ python -m http.server 8000
   unselected row and sweep over others (pressing on a selected row drags the
   selection instead), Ctrl+A or **Select all** (again: **Select none**; folders
   are left out). The footer shows how many files are selected and their flash
-  blocks. Icons for ZDLs without a picture, `.ZDT` (effect list)
-  and `.RAW` (drum samples).
+  blocks. Icons for ZDLs without a picture, `.ZDT` (effect list),
+  `.RAW` (drum samples), `.AMP` (amp captures) and `.WAV` (cabinets).
 - **PC panel**: pick a folder (remembered; after a reload one click re-grants
   it), subfolders (double-click; the `..` row or Backspace goes up). The path
   starts at the picked folder: Chrome doesn't tell pages where it is on disk.
-  ZDL files show their screen picture; "All files" shows other files too.
+  It lists `.ZDL` effects (with their screen picture), `.AMP` (amp captures) and
+  `.WAV` (cabinets); "All files" shows other files too.
 - **Pedal panel**: Connect sends one identity request, then reads the file list
-  and free space (PC mode on only during each operation, as the Python tools do;
-  a MultiStomp gets no mode switch, so unsaved patch edits stay). The device id picks the protocol:
+  and free space. Reading (file list, copy to the PC) needs no PC mode, so it keeps
+  unsaved patch edits. On the G1on family, uploading and deleting switch PC mode on and off;
+  each makes the pedal load the current patch again. **Save your patch and switch to one
+  with a few small effects first**: with several big effects the pedal sometimes crashes at that
+  reload and has to be unplugged. A MultiStomp gets no mode switch. The device id picks the protocol:
   0x64 / 0x66 G1on family, 0x61 / 0x58 / 0x5F MultiStomp, any other id the
   G1on family's.
   Categories: if the pedal has `FLST_SEQ.ZDT` (its effect list), it is read
@@ -147,6 +151,8 @@ except the switch with `program N --fast`.
 |---|---|
 | `patch [NAME.syx]` | show the current patch (name, level, effects, expression pedal), unsaved edits included; optionally save it to the PC folder |
 | `getpatch N [NAME.syx]` | the same for saved patch N (0..99), without switching to it. If N is the current patch, the pedal may send the edited version: switch to another patch first for a reliable backup |
+| `backup [FOLDER]` | full backup into a new folder inside the PC folder (default `backup_DATE_TIME`): `patches/` (as `getpatches`), `files/` (every file on the pedal), `fs.bin` (the raw flash image they come from) and `list.txt`. Every file is compared with the pedal's list. Only reads; about 4 minutes, nothing is written if reading stops half way. There is no command to restore a whole backup |
+| `getpatches [FOLDER]` | read all 100 saved patches into a new folder inside the PC folder (default `patches_DATE_TIME`): `00.syx` .. `99.syx`, each checked, and `ALL.syx` with all of them. Nothing is written if a patch can't be read. Save your edits first: for the current patch the pedal may send the edited version |
 | `sendpatch NAME.syx` | load a file from `patch` or `getpatch` into the current patch (replaces unsaved edits; needs auto save off) |
 | `name TEXT` | rename the current patch: up to 10 letters, digits, spaces |
 | `level N` | level of the current patch, 0..120 |
@@ -158,7 +164,8 @@ except the switch with `program N --fast`.
 
 Save on the pedal to keep a change made with `sendpatch`, `name`, `level` or
 `knob`. The PC list shows `.syx` files only with "show all" on; `sendpatch`
-finds them either way.
+finds them either way. To load one of these patches, open their folder and send
+that patch's file (`ALL.syx` would load patch 0).
 
 ## Not yet
 
@@ -176,7 +183,7 @@ finds them either way.
 | File | What |
 |---|---|
 | `js/main.js` | UI: panels, selection, drag and drop, preview, operations |
-| `js/zoomg1.js` | G1on protocol (same bytes as Custom-Zoom-ZDL-Effects' Python tools: files, flash read, `patch` / `getpatch` / `sendpatch` / `name` / `level` / `knob` / `program`); device table |
+| `js/zoomg1.js` | G1on protocol (same bytes as Custom-Zoom-ZDL-Effects' Python tools: files, flash read, `patch` / `getpatch` / `getpatches` / `sendpatch` / `name` / `level` / `knob` / `program`); device table |
 | `js/zoomms.js` | MultiStomp protocol (file commands as themanro's `file_probe.html`), `FLST_SEQ.ZDT` record add / remove (both families) |
 | `js/midi.js` | Web MIDI: one SysEx out, all replies until quiet |
 | `js/zdl.js` | ZDL header, ELF symbols, descriptor, picture RLE decode |
@@ -188,7 +195,7 @@ finds them either way.
 | `tests/ui.test.html` | the app with the G1Xon backup as a fake PC folder |
 | `tests/pedal.test.html` | the app against a fake G1Xon (fake Web MIDI, flash backup + saved `FLST_SEQ.ZDT`) |
 | `tests/g1list.test.html` | the app against a fake G1Xon file system (in-memory, no MIDI): effect list kept up to date on upload, id clash, delete; gid without a group; no list; a pedal that writes its own list over the upload (old list written back, download, no delete) |
-| `tests/patch.test.html` | the app against a fake B1Xon and an in-memory PC folder: `getpatch` into a file, `sendpatch` from it, `name`, `level`, `tuner`, `program` (no fixtures needed) |
+| `tests/patch.test.html` | the app against a fake B1Xon and an in-memory PC folder: `getpatch` into a file, `backup` (from a small made-up flash image, also with a broken file), `getpatches` (also with damaged and missing replies), `sendpatch` from a file, `name`, `level`, `tuner`, `program` (no fixtures needed) |
 | `tests/ms.test.html` | the app against a fake MS-70CDR (in-memory files): upload, id clash, delete, list records, write message = `file_probe.html`'s, keep-alive |
 
 Tests: serve this folder (`python -m http.server 8000`) and open
